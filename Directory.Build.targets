@@ -14,7 +14,15 @@
       zHealth (November 2026) ist die Kennung neu; für Android ist das eine neue App.
     -->
     <ApplicationVersion>$([MSBuild]::Add(1000000, $(ApplicationVersion)))</ApplicationVersion>
+    <!--
+      Release-Workflow (meridian-release.yml): versionCode = 2 000 000 + Laufnummer (/p:MeridianReleaseBuild=…).
+      Google Play verlangt bei jedem Upload einen höheren versionCode, auch wenn sich die zBoard-Version nicht ändert.
+      Liegt immer über den CI-Testbuilds (1 000 000 + zBoard-Version).
+    -->
+    <ApplicationVersion Condition="'$(MeridianReleaseBuild)' != ''">$([MSBuild]::Add(2000000, $(MeridianReleaseBuild)))</ApplicationVersion>
     <ApplicationDisplayVersion>$(ApplicationDisplayVersion)-meridian</ApplicationDisplayVersion>
+    <!-- Release: dieselbe Versionsnummer wie die Meridian-App (Tag v<Version>), zBoard-Version dahinter -->
+    <ApplicationDisplayVersion Condition="'$(MeridianReleaseVersion)' != ''">$(MeridianReleaseVersion) (zBoard $(ApplicationDisplayVersion.Replace('-meridian', '')))</ApplicationDisplayVersion>
     <DefineConstants>$(DefineConstants);MERIDIAN</DefineConstants>
   </PropertyGroup>
 
