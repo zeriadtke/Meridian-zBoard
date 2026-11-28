@@ -1,0 +1,133 @@
+name: Meridian Tastatur Release
+
+# Store-Release der Meridian-Tastatur, passend zum Release der Meridian-App (Repo zeriadtke/Meridian, release.yml).
+# Auslöser: derselbe Tag wie in der App, z. B.  git tag v0.9.0 && git push origin v0.9.0
+#           oder von Hand (Actions → Meridian Tastatur Release → Run workflow), dann ohne Upload und ohne GitHub-Release.
+#
+# Baut AAB (Google Play) und APK (direkte Installation), signiert mit dem gemeinsamen Meridian-Schlüssel – ohne
+# Schlüssel bricht der Lauf ab, denn mit dem zBoard-Testschlüssel nimmt Meridian keine Tipp-Daten an.
+# Upload nur in den Play-Track „Interner Test“ (Entwurf), nie in die Produktion.
+# versionCode = 2 000 000 + Laufnummer (Directory.Build.targets), Versionsname = Version aus dem Tag.
+# Die Plugin-Apps von zBoard (DeepL, Sync, Pen) gehören nicht zum Meridian-Release.
+#
+# Hinweis: build.yml (von zBoard) startet bei veröffentlichten Releases ebenfalls – in den Actions-Einstellungen
+# deaktivieren, sonst hängt es nach dem Veröffentlichen zBoard-signierte Dateien an.
+
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+concurrency:
+  group: meridian-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+  MERIDIAN_KEYSTORE: ${{ vars.MERIDIAN_KEYSTORE || 'C:\keys\zhealth-meridian.jks' }}
+  MERIDIAN_KEY_ALIAS: ${{ vars.MERIDIAN_KEY_ALIAS || 'zhealth' }}
+  MERIDIAN_KEYSTORE_PASSWORD: ${{ secrets.MERIDIAN_KEYSTORE_PASSWORD }}
+  MERIDIAN_KEY_PASSWORD: ${{ secrets.MERIDIAN_KEY_PASSWORD || secrets.MERIDIAN_KEYSTORE_PASSWORD }}
+  PACKAGE: de.World_of_Bytes.zHealth.Meridian.Keyboard
+
+jobs:
+  release:
+    name: AAB und APK (Windows-Runner)
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      HAS_PLAY: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version und Schlüssel prüfen
+        id: v
+        run: |
+          if ($env:IS_TAG -eq 'true') {
+            if ($env:GITHUB_REF_NAME -notmatch '^v(\d+\.\d+\.\d+)$') { Write-Error "Tag $env:GITHUB_REF_NAME hat nicht die Form v<Haupt>.<Neben>.<Patch>."; exit 1 }
+            $version = $Matches[1]
+          } else {
+            $version = "0.0.0"
+          }
+          $build = 2000000 + [int]'${{ github.run_number }}'
+          if (-not $env:MERIDIAN_KEYSTORE_PASSWORD) { Write-Error "Secret MERIDIAN_KEYSTORE_PASSWORD fehlt – Store-Pakete müssen mit dem Meridian-Schlüssel signiert sein."; exit 1 }
+          if (-not (Test-Path $env:MERIDIAN_KEYSTORE)) { Write-Error "Keystore $env:MERIDIAN_KEYSTORE nicht gefunden."; exit 1 }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "build=$build" >> $env:GITHUB_OUTPUT
+          Write-Host "Version $version, versionCode $build"
+
+      - name: Unit-Tests
+        run: |
+          New-Item -ItemType Directory -Force ci-logs | Out-Null
+          dotnet test tests/Meridian.Keyboard.Tests *>&1 | Tee-Object ci-logs/release-tests.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet test tests/ZBoard.Core.Tests *>&1 | Tee-Object ci-logs/release-zboard-tests.log
+          exit $LASTEXITCODE
+
+      - name: AAB und APK bauen
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+          RUN: ${{ github.run_number }}
+        run: |
+          Remove-Item -Recurse -Force out/release, bin/Release -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force out/release | Out-Null
+          $props = @("-p:MeridianReleaseBuild=$env:RUN")
+          if ($env:IS_TAG -eq 'true') { $props += "-p:MeridianReleaseVersion=$env:VERSION" }
+          dotnet publish ZBoard.csproj -c Release -f net10.0-android "-p:AndroidPackageFormats=aab%3Bapk" @props -v:n *>&1 | Tee-Object ci-logs/release-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Warnung aus Directory.Build.targets = mit Testschlüssel signiert → kein Store-Paket
+          if (Select-String -Path ci-logs/release-build.log -Pattern 'zBoard-Testschlüssel' -Quiet) { Write-Error "Mit dem zBoard-Testschlüssel signiert."; exit 1 }
+          foreach ($fmt in 'aab', 'apk') {
+            $file = Get-ChildItem bin/Release/net10.0-android -Recurse -Filter "$env:PACKAGE-Signed.$fmt" | Select-Object -First 1
+            if (-not $file) { Write-Error "Kein signiertes .$fmt gefunden."; exit 1 }
+            Copy-Item $file.FullName "out/release/zHealth-Meridian-Tastatur-$env:VERSION-android.$fmt"
+          }
+          Get-ChildItem out/release
+
+      # Die allererste Version muss einmal von Hand in der Play Console hochgeladen werden; danach geht es per API.
+      - name: Google Play (Interner Test)
+        if: env.IS_TAG == 'true' && env.HAS_PLAY == 'true'
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: ${{ env.PACKAGE }}
+          releaseFiles: out/release/zHealth-Meridian-Tastatur-${{ steps.v.outputs.version }}-android.aab
+          releaseName: ${{ steps.v.outputs.version }} (${{ steps.v.outputs.build }})
+          track: internal
+          status: draft
+
+      - name: Prüfsummen
+        run: |
+          Get-ChildItem out/release -File | Where-Object Name -ne SHA256SUMS.txt | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Set-Content out/release/SHA256SUMS.txt
+          Get-Content out/release/SHA256SUMS.txt
+
+      - name: GitHub-Release (Entwurf)
+        if: env.IS_TAG == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Meridian Tastatur ${{ steps.v.outputs.version }} (versionCode ${{ steps.v.outputs.build }})
+          body: |
+            Gehört zu Meridian ${{ steps.v.outputs.version }} (zeriadtke/Meridian). Beide Apps zusammen ausliefern:
+            Die Tipp-Daten kommen nur an, wenn App und Tastatur mit demselben Schlüssel signiert sind.
+          draft: true
+          prerelease: true
+          files: out/release/*
+          fail_on_unmatched_files: true
+
+      - uses: actions/upload-artifact@v5
+        if: env.IS_TAG != 'true'
+        with:
+          name: Meridian-Keyboard-release
+          path: out/release/*
+          retention-days: 3
