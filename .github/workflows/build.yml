@@ -16,7 +16,7 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.RUNNER_LINUX || '"ubuntu-latest"') }}
     timeout-minutes: 30
 
     steps:
@@ -95,7 +95,7 @@ jobs:
   # aber im Emulator prüfbar und über ältere Testversionen installierbar.
   release-test-build:
     if: github.event_name != 'release'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.RUNNER_LINUX || '"ubuntu-latest"') }}
     timeout-minutes: 45
 
     steps:
@@ -133,7 +133,7 @@ jobs:
   emulator-test:
     if: github.event_name != 'release'
     needs: [build, release-test-build]
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.RUNNER_LINUX || '"ubuntu-latest"') }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -183,7 +183,7 @@ jobs:
   testversion:
     needs: [release-test-build, emulator-test]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.RUNNER_LINUX || '"ubuntu-latest"') }}
     permissions:
       contents: write
 
@@ -210,7 +210,7 @@ jobs:
   # ZBOARD_UPLOAD_KEY_ALIAS und ZBOARD_UPLOAD_KEY_PASSWORD.
   store-release:
     if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.RUNNER_LINUX || '"ubuntu-latest"') }}
     timeout-minutes: 45
     permissions:
       contents: write
